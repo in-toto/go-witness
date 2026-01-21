@@ -28,3 +28,5 @@ attestation/networktrace/bpf/compile_flags.txt
 file.test
 
 *.prof
+
+benchmark_new.txt
