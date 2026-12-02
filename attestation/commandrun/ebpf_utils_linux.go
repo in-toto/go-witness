@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/cilium/ebpf"
@@ -54,6 +55,7 @@ const (
 const (
 	errorTypePendingOpenUpdate  = 1
 	errorTypePendingOpenMissing = 2
+	errorTypeMapUpdate          = 3
 )
 
 // loadedEBPFTracer is the generic contract between a BPF backend and this
@@ -121,33 +123,17 @@ func parseCgroupPath(data []byte) string {
 	return ""
 }
 
-// Superseded: BPF now resolves every open's path itself, and drops opens it
-// can't resolve.
-// // resolveOpenPath returns the OpenedFiles key and the path to hash for a file
-// // opened by pid. The key is the path as the process sees it. The file is read
-// // through /proc/<pid>/... so it resolves against the process's own root and
-// // cwd, which differ from witness's for containers.
-// func resolveOpenPath(pid, dfd int, path string) (key, hashPath string) {
-// 	if filepath.IsAbs(path) {
-// 		return path, filepath.Join(fmt.Sprintf("/proc/%d/root", pid), path)
-// 	}
-//
-// 	anchor := fmt.Sprintf("/proc/%d/cwd", pid)
-// 	if dfd != unix.AT_FDCWD {
-// 		anchor = fmt.Sprintf("/proc/%d/fd/%d", pid, dfd)
-// 	}
-// 	hashPath = filepath.Join(anchor, path)
-// 	if base, err := os.Readlink(anchor); err == nil {
-// 		return filepath.Join(base, path), hashPath
-// 	}
-// 	return path, hashPath
-// }
-
 // skipDigestPath reports whether an opened file, by its key (the path as the
 // process saw it), should be left out. /proc, /sys and /dev are not hashable
 // and not build evidence.
 func skipDigestPath(key string) bool {
-	top, _, _ := strings.Cut(strings.TrimPrefix(key, "/"), "/")
+	// Only skip dev/sys/proc paths for absolute paths
+	if !filepath.IsAbs(key) {
+		return false
+	}
+
+	// Clean handles ., .., // etc. Skip the first empty "/"
+	top, _, _ := strings.Cut(filepath.Clean(key)[1:], "/")
 	return top == "proc" || top == "sys" || top == "dev"
 }
 
@@ -170,6 +156,8 @@ func formatEBPFTraceError(event fileOpenEvent) error {
 		return fmt.Errorf("command-run eBPF trace failed to store pending open for pid %d tid %d", event.PID, event.TID)
 	case errorTypePendingOpenMissing:
 		return fmt.Errorf("command-run eBPF trace missing pending open for pid %d tid %d", event.PID, event.TID)
+	case errorTypeMapUpdate:
+		return fmt.Errorf("command-run eBPF trace failed to update a tracking map for pid %d tid %d", event.PID, event.TID)
 	default:
 		return fmt.Errorf("command-run eBPF trace failed to capture opened filename for pid %d tid %d: %d", event.PID, event.TID, event.Error)
 	}

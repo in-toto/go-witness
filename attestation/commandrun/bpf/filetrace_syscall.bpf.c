@@ -23,11 +23,14 @@
 #define AT_FDCWD -100
 #endif
 
+#define S_IFMT 00170000
+#define S_IFDIR 0040000
+
 #define MAX_PATH_DEPTH 32
 #define NAME_MAX 256
 
 /* resolve_fd_path return enum */
-#define RESOLVE_SKIP 0       // pipes, sockets, etc.
+#define RESOLVE_SKIP -2      // pipes, sockets, etc.
 #define RESOLVE_UNRESOLVED -1 // use raw `path` argument passed to open
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
@@ -65,7 +68,7 @@ static __always_inline int save_open_event(const char *filename, __s32 dfd) {
 	long update_ret =
 	    bpf_map_update_elem(&pending_opens, &pid_tgid, &pending, BPF_ANY);
 	if (update_ret < 0) {
-		submit_error_event(ERROR_TYPE_PENDING_OPEN_UPDATE);
+		submit_error_event(ERROR_TYPE_MAP_UPDATE);
 	}
 	return 0;
 }
@@ -81,7 +84,7 @@ static __always_inline struct mount *real_mount(struct vfsmount *vmnt) {
  * /proc/<pid>/{cwd,fd,root} lookups.
  *
  * Returns:
- * 	RESOLVE_SKIP:	Unhashable file, not reported to userspace (pipes, sockets)
+ * 	RESOLVE_SKIP:	Unhashable file, not reported to userspace (directories, pipes, sockets)
  * 	RESOLVE_UNRESOLVED:	Unable to construct absolute path (for a hashable file)
  * 	>0:	Length of the string stored in data[]
  */
@@ -96,6 +99,12 @@ static __always_inline __u32 resolve_fd_path(struct file_open_event *event, __s6
 	struct file *file = NULL;
 	if (bpf_core_read(&file, sizeof(file), &fds[fd]) || !file) {
 		return RESOLVE_UNRESOLVED;
+	}
+
+	// Directories are not hashed in witness currently, so skip here. Avoids the
+	// case where a temporary directory is unable to be pruned out in userspace
+	if ((BPF_CORE_READ(file, f_inode, i_mode) & S_IFMT) == S_IFDIR) {
+		return RESOLVE_SKIP;
 	}
 
 	struct dentry *root_dentry = BPF_CORE_READ(task, fs, root.dentry);
@@ -328,13 +337,16 @@ SEC("tracepoint/cgroup/cgroup_mkdir")
 int trace_cgroup_mkdir(struct trace_event_raw_cgroup *ctx) {
 	// If the PID creating this cgroup exists in our maps as a process of interest
 	// store the cgroup in target_cgroups.
-	if (!is_daemon_task()) {
+	if (!commandrun_should_trace()) {
 		return 0;
 	}
 
 	__u64 cgroup_id = ctx->id;
 	__u8 enabled = 1;
-	bpf_map_update_elem(&target_cgroups, &cgroup_id, &enabled, BPF_ANY);
+	if (bpf_map_update_elem(&target_cgroups, &cgroup_id, &enabled, BPF_ANY) < 0) {
+		submit_error_event(ERROR_TYPE_MAP_UPDATE);
+		return 0;
+	}
 
 	struct file_open_event *event = reserve_event(EVENT_TYPE_CGROUP_MKDIR);
 	if (!event) {

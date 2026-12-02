@@ -72,8 +72,8 @@ enum event_type {
 };
 
 enum error_type {
-	ERROR_TYPE_PENDING_OPEN_UPDATE = 1,
-	ERROR_TYPE_PENDING_OPEN_MISSING = 2,
+	ERROR_TYPE_PENDING_OPEN_MISSING = 1,
+	ERROR_TYPE_MAP_UPDATE = 2, // a tracking map insert failed (e.g. map full)
 };
 
 struct sched_process_exit_args {
@@ -149,20 +149,6 @@ static __always_inline int commandrun_should_trace() {
 	return is_daemon_task();
 }
 
-/* Called during fork/exec to mark child processes and tasks of daemon PIDs. */
-static __always_inline void propagate_daemon_task(__u32 parent_tgid, __u32 pid) {
-	if (!pid || bpf_map_lookup_elem(&daemon_tasks, &pid)) {
-		return;
-	}
-
-	if (!bpf_map_lookup_elem(&daemon_tasks, &parent_tgid)) {
-		return;
-	}
-
-	__u8 enabled = 1;
-	bpf_map_update_elem(&daemon_tasks, &pid, &enabled, BPF_ANY);
-}
-
 /* Return the current task's TGID/TID as seen from the innermost PID namespace */
 static __always_inline __u64 get_ns_pidtgid(void) {
 	struct task_struct *task =
@@ -236,6 +222,22 @@ static __always_inline void submit_error_event(__s64 error) {
 
 	event->error = error;
 	bpf_ringbuf_submit(event, 0);
+}
+
+/* Called during fork/exec to mark child processes and tasks of daemon PIDs. */
+static __always_inline void propagate_daemon_task(__u32 parent_tgid, __u32 pid) {
+	if (!pid || bpf_map_lookup_elem(&daemon_tasks, &pid)) {
+		return;
+	}
+
+	if (!bpf_map_lookup_elem(&daemon_tasks, &parent_tgid)) {
+		return;
+	}
+
+	__u8 enabled = 1;
+	if (bpf_map_update_elem(&daemon_tasks, &pid, &enabled, BPF_ANY) < 0) {
+		submit_error_event(ERROR_TYPE_MAP_UPDATE);
+	}
 }
 
 #endif

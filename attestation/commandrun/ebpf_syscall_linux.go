@@ -102,16 +102,20 @@ func loadSyscallEBPFTracer(cgroupID uint64, trackCgroup bool, daemonPIDs []int) 
 	}
 
 	// Raw tracepoint: gives access to the child task_struct.
-	forkLink, err := link.AttachRawTracepoint(link.RawTracepointOptions{
-		Name:    "sched_process_fork",
-		Program: objs.TraceSchedProcessFork,
-	})
-	if err != nil {
-		closeLinks(links)
-		objs.Close()
-		return nil, fmt.Errorf("attach raw sched_process_fork: %w", err)
+	// This program only propgates daemon tasks, so skip attaching if
+	// no daemonPIDs are provided.
+	if len(daemonPIDs) > 0 {
+		forkLink, err := link.AttachRawTracepoint(link.RawTracepointOptions{
+			Name:    "sched_process_fork",
+			Program: objs.TraceSchedProcessFork,
+		})
+		if err != nil {
+			closeLinks(links)
+			objs.Close()
+			return nil, fmt.Errorf("attach raw sched_process_fork: %w", err)
+		}
+		links = append(links, forkLink)
 	}
-	links = append(links, forkLink)
 
 	tracer := &loadedEBPFTracer{
 		events:        objs.Events,

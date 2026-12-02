@@ -257,6 +257,12 @@ func (p *ebpfTraceContext) readEvents(reader *ringbuf.Reader) error {
 		}
 
 		if event.EventType == eventTypeError {
+			// Old mode of errors (state retention between enter and exit is not required
+			// anymore). Kept here for debugging purposes only.
+			if event.Error == errorTypePendingOpenMissing {
+				log.Debugf("command-run: %v", formatEBPFTraceError(event))
+				continue
+			}
 			return formatEBPFTraceError(event)
 		}
 
@@ -295,10 +301,12 @@ func (p *ebpfTraceContext) readEvents(reader *ringbuf.Reader) error {
 
 						// Enqueue a digest job for the given (pid, key, path).
 						// Digest calculation can block on disk I/O, so keep the ring-buffer
-						// reader moving.
-						select {
-						case p.digestJobs <- digestJob{pid: pid, key: key, path: hashPath}:
-						default:
+						// reader moving. No hashPath: recorded without a digest.
+						if hashPath != "" {
+							select {
+							case p.digestJobs <- digestJob{pid: pid, key: key, path: hashPath}:
+							default:
+							}
 						}
 					}
 				}
@@ -398,7 +406,9 @@ func (p *ebpfTraceContext) openEventPaths(pid int, event *fileOpenEvent) (key, h
 	if fd, ok := p.rootFD(pid, rootID{event.RootMntID, event.RootIno}); ok {
 		return key, fmt.Sprintf("/proc/self/fd/%d%s", fd, key)
 	}
-	return key, filepath.Join(fmt.Sprintf("/proc/%d/root", pid), key)
+	// The root the open was resolved in is gone, record the file without a digest.
+	log.Debugf("command-run: root of pid %d no longer matches event, not hashing %s", pid, key)
+	return key, ""
 }
 
 // rootFD returns an fd for the root identified by id, opening it from pid's
