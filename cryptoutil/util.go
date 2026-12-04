@@ -141,7 +141,8 @@ func TryParsePEMBlockWithPassword(block *pem.Block, password []byte) (interface{
 	// If no password, only attempt unencrypted formats and return.
 	if password == nil {
 		// Unencrypted formats.
-		if key, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+		key, pkcs8Err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if pkcs8Err == nil {
 			return key, nil
 		}
 		if key, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
@@ -160,7 +161,7 @@ func TryParsePEMBlockWithPassword(block *pem.Block, password []byte) (interface{
 			return key, nil
 		}
 
-		return nil, ErrUnsupportedPEM{block.Type}
+		return nil, unsupportedPEMError(block.Type, pkcs8Err)
 	}
 
 	if isSigstorePEMType(block.Type) {
@@ -198,7 +199,8 @@ func TryParsePEMBlockWithPassword(block *pem.Block, password []byte) (interface{
 	}
 
 	// Not legacy-encrypted despite a provided password; try unencrypted parses.
-	if key, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+	key, pkcs8Err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if pkcs8Err == nil {
 		return key, nil
 	}
 	if key, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
@@ -217,7 +219,19 @@ func TryParsePEMBlockWithPassword(block *pem.Block, password []byte) (interface{
 		return key, nil
 	}
 
-	return nil, ErrUnsupportedPEM{block.Type}
+	return nil, unsupportedPEMError(block.Type, pkcs8Err)
+}
+
+// unsupportedPEMError returns ErrUnsupportedPEM for a block no parser accepted.
+// For PKCS#8 "PRIVATE KEY" blocks it also includes the PKCS#8 parse error,
+// which explains why a recognized key type was rejected (for example, ML-DSA
+// keys that carry an expanded key instead of only a seed).
+func unsupportedPEMError(pemType string, pkcs8Err error) error {
+	if pemType == "PRIVATE KEY" && pkcs8Err != nil {
+		return fmt.Errorf("%w: %v", ErrUnsupportedPEM{pemType}, pkcs8Err)
+	}
+
+	return ErrUnsupportedPEM{pemType}
 }
 
 // TryParseKeyFromReader parses a key/cert from reader without password
