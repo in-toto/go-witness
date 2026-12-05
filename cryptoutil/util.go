@@ -313,8 +313,10 @@ func ComputeDigest(rawMessage io.Reader, hashFunc crypto.Hash, supportedHashFunc
 	return digest, hashedWith, err
 }
 
-// SigningInput returns what a signer signs. For RSA, ECDSA this is the entire message, for ML-DSA, this
-// is the SHA 512 hash of the message.
+// SigningInput returns what a remote signer must sign with the key pub.
+// For RSA and ECDSA keys that is the digest of message
+// with hashFunc, and prehashed is true.
+// For ML-DSA keys it is MLDSAPayload() bytes, prehashed is false.
 func SigningInput(pub crypto.PublicKey, hashFunc crypto.Hash, message io.Reader, supportedHashFuncs []crypto.Hash) (msg []byte, prehashed bool, err error) {
 	if _, ok := pub.(*mldsa.PublicKey); ok {
 		raw, err := io.ReadAll(message)

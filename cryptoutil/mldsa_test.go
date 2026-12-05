@@ -16,6 +16,9 @@ package cryptoutil
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha512"
@@ -363,4 +366,31 @@ func TestMLDSAX509(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, verifier.Verify(bytes.NewReader(msg), sig))
 	require.NoError(t, verifier.BelongsToRoot(root))
+}
+
+func TestSigningInput(t *testing.T) {
+	message := []byte("foo")
+	sha256Digest, err := Digest(bytes.NewReader(message), crypto.SHA256)
+	require.NoError(t, err)
+	ecdsaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	mldsaKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+
+	tests := []struct {
+		name          string
+		pub           crypto.PublicKey
+		wantMsg       []byte
+		wantPrehashed bool
+	}{
+		{"ECDSA signs a digest", &ecdsaKey.PublicKey, sha256Digest, true},
+		{"ML-DSA signs the TAP 21 pre-signing bytes", mldsaKey.PublicKey(), MLDSAPayload(message), false},
+	}
+
+	for _, tt := range tests {
+		msg, prehashed, err := SigningInput(tt.pub, crypto.SHA256, bytes.NewReader(message), []crypto.Hash{crypto.SHA256})
+		require.NoError(t, err, tt.name)
+		assert.Equal(t, tt.wantMsg, msg, tt.name)
+		assert.Equal(t, tt.wantPrehashed, prehashed, tt.name)
+	}
 }
