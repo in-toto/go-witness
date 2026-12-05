@@ -17,6 +17,7 @@ package cryptoutil
 import (
 	"bytes"
 	"crypto"
+	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
@@ -141,7 +142,8 @@ func TryParsePEMBlockWithPassword(block *pem.Block, password []byte) (interface{
 	// If no password, only attempt unencrypted formats and return.
 	if password == nil {
 		// Unencrypted formats.
-		if key, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+		key, pkcs8Err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if pkcs8Err == nil {
 			return key, nil
 		}
 		if key, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
@@ -160,7 +162,7 @@ func TryParsePEMBlockWithPassword(block *pem.Block, password []byte) (interface{
 			return key, nil
 		}
 
-		return nil, ErrUnsupportedPEM{block.Type}
+		return nil, unsupportedPEMError(block.Type, pkcs8Err)
 	}
 
 	if isSigstorePEMType(block.Type) {
@@ -198,7 +200,8 @@ func TryParsePEMBlockWithPassword(block *pem.Block, password []byte) (interface{
 	}
 
 	// Not legacy-encrypted despite a provided password; try unencrypted parses.
-	if key, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+	key, pkcs8Err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if pkcs8Err == nil {
 		return key, nil
 	}
 	if key, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
@@ -217,7 +220,19 @@ func TryParsePEMBlockWithPassword(block *pem.Block, password []byte) (interface{
 		return key, nil
 	}
 
-	return nil, ErrUnsupportedPEM{block.Type}
+	return nil, unsupportedPEMError(block.Type, pkcs8Err)
+}
+
+// unsupportedPEMError returns ErrUnsupportedPEM for a block no parser accepted.
+// For PKCS#8 "PRIVATE KEY" blocks it also includes the PKCS#8 parse error,
+// which explains why a recognized key type was rejected (for example, ML-DSA
+// keys that carry an expanded key instead of only a seed).
+func unsupportedPEMError(pemType string, pkcs8Err error) error {
+	if pemType == "PRIVATE KEY" && pkcs8Err != nil {
+		return fmt.Errorf("%w: %v", ErrUnsupportedPEM{pemType}, pkcs8Err)
+	}
+
+	return ErrUnsupportedPEM{pemType}
 }
 
 // TryParseKeyFromReader parses a key/cert from reader without password
@@ -296,6 +311,23 @@ func ComputeDigest(rawMessage io.Reader, hashFunc crypto.Hash, supportedHashFunc
 
 	digest, err := Digest(rawMessage, hashedWith)
 	return digest, hashedWith, err
+}
+
+// SigningInput returns what a remote signer must sign with the key pub.
+// For RSA and ECDSA keys that is the digest of message
+// with hashFunc, and prehashed is true.
+// For ML-DSA keys it is MLDSAPayload() bytes, prehashed is false.
+func SigningInput(pub crypto.PublicKey, hashFunc crypto.Hash, message io.Reader, supportedHashFuncs []crypto.Hash) (msg []byte, prehashed bool, err error) {
+	if _, ok := pub.(*mldsa.PublicKey); ok {
+		raw, err := io.ReadAll(message)
+		if err != nil {
+			return nil, false, err
+		}
+		return MLDSAPayload(raw), false, nil
+	}
+
+	digest, _, err := ComputeDigest(message, hashFunc, supportedHashFuncs)
+	return digest, true, err
 }
 
 func isSupportedAlg(alg crypto.Hash, supportedAlgs []crypto.Hash) bool {
