@@ -42,8 +42,7 @@ import (
 )
 
 type client interface {
-	getHashFunc(ctx context.Context) (crypto.Hash, error)
-	sign(ctx context.Context, digest []byte, _ crypto.Hash) ([]byte, error)
+	sign(ctx context.Context, message io.Reader) ([]byte, error)
 	verify(ctx context.Context, sig, message io.Reader) error
 	setupClient(ctx context.Context, ksp *kms.KMSSignerProvider) (err error)
 	fetchKeyMetadata(ctx context.Context) (*types.KeyMetadata, error)
@@ -371,14 +370,6 @@ func (a *awsClient) fetchCMK(ctx context.Context) (*cmk, error) {
 	return cmk, nil
 }
 
-func (a *awsClient) getHashFunc(ctx context.Context) (crypto.Hash, error) {
-	cmk, err := a.getCMK(ctx)
-	if err != nil {
-		return 0, err
-	}
-	return cmk.HashFunc(), nil
-}
-
 func (a *awsClient) getCMK(ctx context.Context) (*cmk, error) {
 	var lerr error
 	loader := ttlcache.LoaderFunc[string, cmk](
@@ -431,17 +422,15 @@ func (a *awsClient) verifyRemotely(ctx context.Context, sig []byte, message io.R
 		return err
 	}
 
-	// if we verify remotely, we need to compute the digest first
-	digest, _, err := cryptoutil.ComputeDigest(message, cmk.HashFunc(), awsSupportedHashFuncs)
+	msg, messageType, err := cmk.signingInput(message)
 	if err != nil {
 		return err
 	}
 
 	alg := cmk.KeyMetadata.SigningAlgorithms[0]
-	messageType := types.MessageTypeDigest
 	if _, err := a.client.Verify(ctx, &akms.VerifyInput{
 		KeyId:            &a.keyID,
-		Message:          digest,
+		Message:          msg,
 		MessageType:      messageType,
 		Signature:        sig,
 		SigningAlgorithm: alg,
@@ -452,17 +441,21 @@ func (a *awsClient) verifyRemotely(ctx context.Context, sig []byte, message io.R
 	return nil
 }
 
-func (a *awsClient) sign(ctx context.Context, digest []byte, _ crypto.Hash) ([]byte, error) {
+func (a *awsClient) sign(ctx context.Context, message io.Reader) ([]byte, error) {
 	cmk, err := a.getCMK(ctx)
 	if err != nil {
 		return nil, err
 	}
-	alg := cmk.KeyMetadata.SigningAlgorithms[0]
 
-	messageType := types.MessageTypeDigest
+	msg, messageType, err := cmk.signingInput(message)
+	if err != nil {
+		return nil, err
+	}
+
+	alg := cmk.KeyMetadata.SigningAlgorithms[0]
 	out, err := a.client.Sign(ctx, &akms.SignInput{
 		KeyId:            &a.keyID,
-		Message:          digest,
+		Message:          msg,
 		MessageType:      messageType,
 		SigningAlgorithm: alg,
 	})
@@ -512,6 +505,16 @@ func (c *cmk) HashFunc() crypto.Hash {
 	default:
 		return 0
 	}
+}
+
+// signingInput returns what KMS signs, or verifies a signature over, for
+// message with this key, and the MessageType to send it as.
+func (c *cmk) signingInput(message io.Reader) ([]byte, types.MessageType, error) {
+	msg, prehashed, err := cryptoutil.SigningInput(c.PublicKey, c.HashFunc(), message, awsSupportedHashFuncs)
+	if !prehashed {
+		return msg, types.MessageTypeRaw, err
+	}
+	return msg, types.MessageTypeDigest, err
 }
 
 func (c *cmk) Verifier() (cryptoutil.Verifier, error) {

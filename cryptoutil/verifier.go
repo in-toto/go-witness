@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"fmt"
@@ -80,6 +81,8 @@ func NewVerifier(pub interface{}, opts ...VerifierOption) (Verifier, error) {
 		return NewECDSAVerifier(key, options.hash), nil
 	case ed25519.PublicKey:
 		return NewED25519Verifier(key), nil
+	case *mldsa.PublicKey:
+		return NewMLDSAVerifier(key), nil
 	case *x509.Certificate:
 		return NewX509Verifier(key, options.intermediates, options.roots, options.trustedTime)
 	default:

@@ -53,6 +53,9 @@ BPF_PLATFORM ?= linux/amd64
 # write vmlinux.h.
 BPF_BUILDER_IMAGE ?= ghcr.io/cilium/ebpf-builder:1790757212@sha256:f2dad347fb941c1b2cc86ae51697155e2afb020cafb9680fff4f6540069f10f9
 BPF_CLANG ?= clang-22
+# Go: the builder image ships Go 1.26 with GOTOOLCHAIN=local, which can be
+# older than what go.mod requires.
+BPF_GO_TOOLCHAIN ?= go1.27.0
 # Kernel types: vmlinux.h is generated from this kernel's BTF (not committed).
 # lvh kernel image for Linux 6.12.111; its config is alongside the BTF at
 # /data/kernels/6.12/boot/config-6.12.111.
@@ -63,7 +66,7 @@ CONTAINER_ENGINE ?= $(if $(shell command -v docker),docker,podman)
 VMLINUX_H := attestation/bpf-common/headers/vmlinux.h
 BPF_CACHE := .bpf-cache
 BPF_RUN = $(CONTAINER_ENGINE) run --rm --platform $(BPF_PLATFORM) \
-	--env GOFLAGS=-buildvcs=false \
+	--env GOFLAGS=-buildvcs=false --env GOTOOLCHAIN=$(BPF_GO_TOOLCHAIN) \
 	--env BPF2GO_CC=$(BPF_CLANG) --env BPF_CFLAGS="$(BPF_CFLAGS)" \
 	-v "$(CURDIR)":/src -w /src \
 	$(BPF_BUILDER_IMAGE)
