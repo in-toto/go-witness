@@ -23,17 +23,17 @@ import (
 
 const mldsaPayloadVersion = 1
 
-// ML-DSA in witness follows TUF TAP 21 v1:
+// ML-DSA in witness follows TUF TAP 21:
 //
 //	https://github.com/theupdateframework/taps/blob/master/tap21.md
 //
-// in order to be compatible with broader supply-chain tooling that uses the
-// securesystemslib's ml-dsa-{44,65,87}/1 schemes.
+// This allows the payload to be fixed size, instead of relying on the size
+// of the attestation generated.
 //
-// This is the payload that gets signed:
+// The payload that gets signed:
 //
 //	"tuf" || 0x01 (payload version) || SHA-512(PAE)
-func mldsaPayload(msg []byte) []byte {
+func MLDSAPayload(msg []byte) []byte {
 	digest := sha512.Sum512(msg)
 	payload := make([]byte, 0, 4+len(digest))
 	payload = append(payload, 't', 'u', 'f', mldsaPayloadVersion)
@@ -60,7 +60,7 @@ func (s *MLDSASigner) Sign(r io.Reader) ([]byte, error) {
 	}
 
 	// Keep context empty
-	return s.priv.Sign(nil, mldsaPayload(msg), nil)
+	return s.priv.Sign(nil, MLDSAPayload(msg), nil)
 }
 
 func (s *MLDSASigner) Verifier() (Verifier, error) {
@@ -88,7 +88,7 @@ func (v *MLDSAVerifier) Verify(r io.Reader, sig []byte) error {
 	}
 
 	// Rebuild the TAP 21 pre-signing byte string.
-	if err := mldsa.Verify(v.pub, mldsaPayload(msg), sig, nil); err != nil {
+	if err := mldsa.Verify(v.pub, MLDSAPayload(msg), sig, nil); err != nil {
 		return ErrVerifyFailed{}
 	}
 

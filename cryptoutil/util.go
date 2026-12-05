@@ -17,6 +17,7 @@ package cryptoutil
 import (
 	"bytes"
 	"crypto"
+	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
@@ -310,6 +311,21 @@ func ComputeDigest(rawMessage io.Reader, hashFunc crypto.Hash, supportedHashFunc
 
 	digest, err := Digest(rawMessage, hashedWith)
 	return digest, hashedWith, err
+}
+
+// SigningInput returns what a signer signs. For RSA, ECDSA this is the entire message, for ML-DSA, this
+// is the SHA 512 hash of the message.
+func SigningInput(pub crypto.PublicKey, hashFunc crypto.Hash, message io.Reader, supportedHashFuncs []crypto.Hash) (msg []byte, prehashed bool, err error) {
+	if _, ok := pub.(*mldsa.PublicKey); ok {
+		raw, err := io.ReadAll(message)
+		if err != nil {
+			return nil, false, err
+		}
+		return MLDSAPayload(raw), false, nil
+	}
+
+	digest, _, err := ComputeDigest(message, hashFunc, supportedHashFuncs)
+	return digest, true, err
 }
 
 func isSupportedAlg(alg crypto.Hash, supportedAlgs []crypto.Hash) bool {
