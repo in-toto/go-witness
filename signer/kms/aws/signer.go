@@ -26,13 +26,16 @@ import (
 	kms "github.com/in-toto/go-witness/signer/kms"
 )
 
-var awsSupportedAlgorithms = []types.CustomerMasterKeySpec{
-	types.CustomerMasterKeySpecRsa2048,
-	types.CustomerMasterKeySpecRsa3072,
-	types.CustomerMasterKeySpecRsa4096,
-	types.CustomerMasterKeySpecEccNistP256,
-	types.CustomerMasterKeySpecEccNistP384,
-	types.CustomerMasterKeySpecEccNistP521,
+var awsSupportedAlgorithms = []types.KeySpec{
+	types.KeySpecRsa2048,
+	types.KeySpecRsa3072,
+	types.KeySpecRsa4096,
+	types.KeySpecEccNistP256,
+	types.KeySpecEccNistP384,
+	types.KeySpecEccNistP521,
+	types.KeySpecMlDsa44,
+	types.KeySpecMlDsa65,
+	types.KeySpecMlDsa87,
 }
 
 var awsSupportedHashFuncs = []crypto.Hash{
@@ -80,28 +83,10 @@ func (a *SignerVerifier) KeyID() (string, error) {
 	return a.reference, nil
 }
 
-// Sign signs the provided message using AWS KMS. If the message is provided,
-// this method will compute the digest according to the hash function specified
-// when the Signer was created.
+// Thin wrapper over awsClient's sign function that decides how to process the
+// payload based on the signing algorithm.
 func (a *SignerVerifier) Sign(message io.Reader) ([]byte, error) {
-	var err error
-	ctx := context.TODO()
-	var digest []byte
-
-	var signerOpts crypto.SignerOpts
-	signerOpts, err = a.client.getHashFunc(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("getting fetching default hash function: %w", err)
-	}
-
-	hf := signerOpts.HashFunc()
-
-	digest, _, err = cryptoutil.ComputeDigest(message, hf, awsSupportedHashFuncs)
-	if err != nil {
-		return nil, err
-	}
-
-	return a.client.sign(ctx, digest, hf)
+	return a.client.sign(context.TODO(), message)
 }
 
 // Verifier returns a cryptoutil.Verifier that can be used to verify signatures created by this signer.
@@ -139,5 +124,5 @@ func (*SignerVerifier) SupportedAlgorithms() []string {
 
 // DefaultAlgorithm returns the default algorithm for the AWS KMS service
 func (*SignerVerifier) DefaultAlgorithm() string {
-	return string(types.CustomerMasterKeySpecEccNistP256)
+	return string(types.KeySpecEccNistP256)
 }

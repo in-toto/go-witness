@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"fmt"
@@ -98,6 +99,8 @@ func NewSigner(priv interface{}, opts ...SignerOption) (Signer, error) {
 		signer = NewECDSASigner(key, options.hash)
 	case ed25519.PrivateKey:
 		signer = NewED25519Signer(key)
+	case *mldsa.PrivateKey:
+		signer = NewMLDSASigner(key)
 	default:
 		return nil, ErrUnsupportedKeyType{
 			t: fmt.Sprintf("%T", priv),

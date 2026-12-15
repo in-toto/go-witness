@@ -313,3 +313,41 @@ func TestVerify(t *testing.T) {
 		}
 	}
 }
+
+func TestNewSignRequest(t *testing.T) {
+	msg := []byte("foo")
+	const crc = uint32(1234)
+
+	tests := []struct {
+		name      string
+		prehashed bool
+		alg       crypto.Hash
+		wantData  bool
+		wantErr   bool
+	}{
+		{name: "ECDSA and RSA send a digest", prehashed: true, alg: crypto.SHA256},
+		{name: "ML-DSA sends its TAP 21 pre-signing bytes as data", prehashed: false, wantData: true},
+		{name: "unsupported digest hash", prehashed: true, alg: crypto.SHA1, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		req, err := newSignRequest("key", msg, tt.prehashed, tt.alg, crc)
+		if tt.wantErr {
+			assert.Error(t, err, tt.name)
+			continue
+		}
+		assert.NoError(t, err, tt.name)
+
+		if tt.wantData {
+			assert.Equal(t, msg, req.GetData(), tt.name)
+			assert.Equal(t, int64(crc), req.GetDataCrc32C().GetValue(), tt.name)
+			assert.Nil(t, req.GetDigest(), tt.name)
+			assert.Nil(t, req.GetDigestCrc32C(), tt.name)
+		} else {
+			assert.Equal(t, msg, req.GetDigest().GetSha256(), tt.name)
+			assert.Equal(t, int64(crc), req.GetDigestCrc32C().GetValue(), tt.name)
+			assert.Nil(t, req.GetData(), tt.name)
+			assert.Nil(t, req.GetDataCrc32C(), tt.name)
+		}
+	}
+}

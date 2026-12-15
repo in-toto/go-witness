@@ -55,6 +55,9 @@ const (
 	AlgorithmRSAPSS3072SHA256      = "rsa-pss-3072-sha256"
 	AlgorithmRSAPSS4096SHA256      = "rsa-pss-4096-sha256"
 	AlgorithmRSAPSS4096SHA512      = "rsa-pss-4096-sha512"
+	AlgorithmMLDSA44               = "ml-dsa-44"
+	AlgorithmMLDSA65               = "ml-dsa-65"
+	AlgorithmMLDSA87               = "ml-dsa-87"
 )
 
 var algorithmMap = map[string]kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm{
@@ -68,6 +71,9 @@ var algorithmMap = map[string]kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm{
 	AlgorithmRSAPSS3072SHA256:      kmspb.CryptoKeyVersion_RSA_SIGN_PSS_3072_SHA256,
 	AlgorithmRSAPSS4096SHA256:      kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA256,
 	AlgorithmRSAPSS4096SHA512:      kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA512,
+	AlgorithmMLDSA44:               kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_44,
+	AlgorithmMLDSA65:               kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_65,
+	AlgorithmMLDSA87:               kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_87,
 }
 
 var (
@@ -358,6 +364,10 @@ func (g *gcpClient) keyVersionName(ctx context.Context) (*cryptoKeyVersion, erro
 	case kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_4096_SHA512,
 		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA512:
 		crv.HashFunc = crypto.SHA512
+	case kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_44,
+		kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_65,
+		kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_87:
+		// ML-DSA signs without a separate hash, see cryptoutil.SigningInput.
 	default:
 		return nil, errors.New("unknown algorithm specified by KMS")
 	}
@@ -371,22 +381,16 @@ func (g *gcpClient) keyVersionName(ctx context.Context) (*cryptoKeyVersion, erro
 }
 
 func (g *gcpClient) fetchPublicKey(ctx context.Context, name string) (crypto.PublicKey, error) {
-	// Build the request.
-	pkreq := &kmspb.GetPublicKeyRequest{Name: name}
+	// Build the request. GCP requires an explicit format for PQC keys such as
+	// ML-DSA, and then returns the key in public_key instead of pem; PEM works
+	// for every algorithm.
+	pkreq := &kmspb.GetPublicKeyRequest{Name: name, PublicKeyFormat: kmspb.PublicKey_PEM}
 	// Call the API.
 	pk, err := g.client.GetPublicKey(ctx, pkreq)
 	if err != nil {
 		return nil, fmt.Errorf("public key: %w", err)
 	}
-	return cryptoutil.UnmarshalPEMToPublicKey([]byte(pk.GetPem()))
-}
-
-func (g *gcpClient) getHashFunc() (crypto.Hash, error) {
-	ckv, err := g.getCKV()
-	if err != nil {
-		return 0, err
-	}
-	return ckv.HashFunc, nil
+	return cryptoutil.UnmarshalPEMToPublicKey(pk.GetPublicKey().GetData())
 }
 
 // getCKV gets the latest CryptoKeyVersion from the client's cache, which may trigger an actual
@@ -421,39 +425,20 @@ func (g *gcpClient) getCKV() (*cryptoKeyVersion, error) {
 	return nil, lerr
 }
 
-func (g *gcpClient) sign(ctx context.Context, digest []byte, alg crypto.Hash, crc uint32) ([]byte, error) {
+// sign signs msg, which is a digest made with alg when prehashed is true, or
+// data that KMS signs as it is otherwise (see cryptoutil.SigningInput).
+func (g *gcpClient) sign(ctx context.Context, msg []byte, prehashed bool, alg crypto.Hash, crc uint32) ([]byte, error) {
 	ckv, err := g.getCKV()
 	if err != nil {
 		return nil, err
 	}
 
-	gcpSignReq := kmspb.AsymmetricSignRequest{
-		Name:   ckv.CryptoKeyVersion.Name,
-		Digest: &kmspb.Digest{},
+	gcpSignReq, err := newSignRequest(ckv.CryptoKeyVersion.Name, msg, prehashed, alg, crc)
+	if err != nil {
+		return nil, err
 	}
 
-	if crc != 0 {
-		gcpSignReq.DigestCrc32C = wrapperspb.Int64(int64(crc))
-	}
-
-	switch alg {
-	case crypto.SHA256:
-		gcpSignReq.Digest.Digest = &kmspb.Digest_Sha256{
-			Sha256: digest,
-		}
-	case crypto.SHA384:
-		gcpSignReq.Digest.Digest = &kmspb.Digest_Sha384{
-			Sha384: digest,
-		}
-	case crypto.SHA512:
-		gcpSignReq.Digest.Digest = &kmspb.Digest_Sha512{
-			Sha512: digest,
-		}
-	default:
-		return nil, errors.New("unsupported hash function")
-	}
-
-	resp, err := g.client.AsymmetricSign(ctx, &gcpSignReq)
+	resp, err := g.client.AsymmetricSign(ctx, gcpSignReq)
 	if err != nil {
 		return nil, fmt.Errorf("calling GCP AsymmetricSign: %w", err)
 	}
@@ -461,7 +446,11 @@ func (g *gcpClient) sign(ctx context.Context, digest []byte, alg crypto.Hash, cr
 	// Optional, but recommended: perform integrity verification on result.
 	// For more details on ensuring E2E in-transit integrity to and from Cloud KMS visit:
 	// https://cloud.google.com/kms/docs/data-integrity-guidelines
-	if crc != 0 && !resp.VerifiedDigestCrc32C {
+	verified := resp.VerifiedDigestCrc32C
+	if !prehashed {
+		verified = resp.VerifiedDataCrc32C
+	}
+	if crc != 0 && !verified {
 		return nil, fmt.Errorf("AsymmetricSign: request corrupted in-transit")
 	}
 	if int64(crc32.Checksum(resp.Signature, crc32.MakeTable(crc32.Castagnoli))) != resp.SignatureCrc32C.Value {
@@ -469,6 +458,42 @@ func (g *gcpClient) sign(ctx context.Context, digest []byte, alg crypto.Hash, cr
 	}
 
 	return resp.Signature, nil
+}
+
+// newSignRequest builds the AsymmetricSign request for msg: a digest made with
+// alg when prehashed is true, or data that KMS signs as it is otherwise.
+func newSignRequest(name string, msg []byte, prehashed bool, alg crypto.Hash, crc uint32) (*kmspb.AsymmetricSignRequest, error) {
+	req := &kmspb.AsymmetricSignRequest{Name: name}
+	if !prehashed {
+		req.Data = msg
+		if crc != 0 {
+			req.DataCrc32C = wrapperspb.Int64(int64(crc))
+		}
+		return req, nil
+	}
+
+	req.Digest = &kmspb.Digest{}
+	if crc != 0 {
+		req.DigestCrc32C = wrapperspb.Int64(int64(crc))
+	}
+
+	switch alg {
+	case crypto.SHA256:
+		req.Digest.Digest = &kmspb.Digest_Sha256{
+			Sha256: msg,
+		}
+	case crypto.SHA384:
+		req.Digest.Digest = &kmspb.Digest_Sha384{
+			Sha384: msg,
+		}
+	case crypto.SHA512:
+		req.Digest.Digest = &kmspb.Digest_Sha512{
+			Sha512: msg,
+		}
+	default:
+		return nil, errors.New("unsupported hash function")
+	}
+	return req, nil
 }
 
 func (g *gcpClient) public(ctx context.Context) (crypto.PublicKey, error) {

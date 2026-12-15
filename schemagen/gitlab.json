@@ -59,6 +59,10 @@
                   "type": "string",
                   "contentEncoding": "base64"
                 },
+                "RawSignatureAlgorithm": {
+                  "type": "string",
+                  "contentEncoding": "base64"
+                },
                 "Signature": {
                   "type": "string",
                   "contentEncoding": "base64"
@@ -283,6 +287,7 @@
                 "RawSubjectPublicKeyInfo",
                 "RawSubject",
                 "RawIssuer",
+                "RawSignatureAlgorithm",
                 "Signature",
                 "SignatureAlgorithm",
                 "PublicKeyAlgorithm",

@@ -71,34 +71,28 @@ func (g *SignerVerifier) KeyID() (string, error) {
 	return g.reference, nil
 }
 
-// Sign signs the provided message using GCP KMS. If the message is provided,
-// this method will compute the digest according to the hash function specified
-// when the Signer was created.
+// Sign signs the provided message using GCP KMS. What is sent to KMS depends
+// on the key: a digest of the message for RSA and ECDSA, the TAP 21
+// pre-signing bytes for ML-DSA (see cryptoutil.SigningInput).
 func (g *SignerVerifier) Sign(message io.Reader) ([]byte, error) {
-	var err error
 	ctx := context.Background()
-	var digest []byte
-
-	var signerOpts crypto.SignerOpts
-	signerOpts, err = g.client.getHashFunc()
+	ckv, err := g.client.getCKV()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get default hash function: %w", err)
+		return nil, fmt.Errorf("failed to get KMS key version: %w", err)
 	}
 
-	hf := signerOpts.HashFunc()
-
-	digest, _, err = cryptoutil.ComputeDigest(message, hf, gcpSupportedHashFuncs)
+	msg, prehashed, err := cryptoutil.SigningInput(ckv.PublicKey, ckv.HashFunc, message, gcpSupportedHashFuncs)
 	if err != nil {
 		return nil, err
 	}
 
 	crc32cHasher := crc32.New(crc32.MakeTable(crc32.Castagnoli))
-	_, err = crc32cHasher.Write(digest)
+	_, err = crc32cHasher.Write(msg)
 	if err != nil {
 		return nil, err
 	}
 
-	return g.client.sign(ctx, digest, hf, crc32cHasher.Sum32())
+	return g.client.sign(ctx, msg, prehashed, ckv.HashFunc, crc32cHasher.Sum32())
 }
 
 // Verifier returns a cryptoutil.Verifier that can be used to verify signatures created by this signer.
