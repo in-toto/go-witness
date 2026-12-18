@@ -24,3 +24,9 @@ attestation/bpf-common/headers/vmlinux.h
 attestation/networktrace/bpf/compile_flags.txt
 
 !log/
+
+file.test
+
+*.prof
+
+benchmark_new.txt
