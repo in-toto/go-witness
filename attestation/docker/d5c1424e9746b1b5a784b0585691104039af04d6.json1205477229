@@ -1,0 +1,59 @@
+{
+  "buildx.build.provenance/linux/amd64": {
+    "buildType": "https://mobyproject.org/buildkit@v1",
+    "materials": [
+      {
+        "uri": "pkg:docker/ubuntu@latest?platform=linux%2Famd64",
+        "digest": {
+          "sha256": "72297848456d5d37d1262630108ab308d3e9ec7ed1c3286a32fe09856619a782"
+        }
+      }
+    ],
+    "invocation": {
+      "configSource": {},
+      "parameters": {
+        "frontend": "dockerfile.v0",
+        "locals": [
+          {
+            "name": "context"
+          },
+          {
+            "name": "dockerfile"
+          }
+        ]
+      },
+      "environment": {
+        "platform": "linux/arm64"
+      }
+    }
+  },
+  "buildx.build.provenance/linux/arm64": {
+    "buildType": "https://mobyproject.org/buildkit@v1",
+    "materials": [
+      {
+        "uri": "pkg:docker/ubuntu@latest?platform=linux%2Farm64",
+        "digest": {
+          "sha256": "72297848456d5d37d1262630108ab308d3e9ec7ed1c3286a32fe09856619a782"
+        }
+      }
+    ],
+    "invocation": {
+      "configSource": {},
+      "parameters": {
+        "frontend": "dockerfile.v0",
+        "locals": [
+          {
+            "name": "context"
+          },
+          {
+            "name": "dockerfile"
+          }
+        ]
+      },
+      "environment": {
+        "platform": "linux/arm64"
+      }
+    }
+  },
+  "buildx.build.ref": "strange_lalande/strange_lalande0/k75gzi58t8ymqzksnadowo7zy"
+}

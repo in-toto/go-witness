@@ -66,3 +66,18 @@ func TestSymlinkCycle(t *testing.T) {
 	_, err := RecordArtifacts(dir, map[string]cryptoutil.DigestSet{}, []cryptoutil.DigestValue{{Hash: crypto.SHA256}}, map[string]struct{}{}, false, map[string]bool{}, dirHash)
 	require.NoError(t, err)
 }
+
+// A symlink that points at itself (or at another symlink that points back) cannot be resolved:
+// filepath.EvalSymlinks fails with "too many links". Like a broken symlink, it has no content to
+// record, so it must be skipped instead of failing the whole run.
+func TestSelfReferentialSymlink(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "testfile"), []byte("some dummy data"), os.ModePerm))
+	require.NoError(t, os.Symlink("self", filepath.Join(dir, "self")))
+	require.NoError(t, os.Symlink("loopb", filepath.Join(dir, "loopa")))
+	require.NoError(t, os.Symlink("loopa", filepath.Join(dir, "loopb")))
+
+	artifacts, err := RecordArtifacts(dir, map[string]cryptoutil.DigestSet{}, []cryptoutil.DigestValue{{Hash: crypto.SHA256}}, map[string]struct{}{}, false, map[string]bool{}, make([]glob.Glob, 0))
+	require.NoError(t, err)
+	require.Contains(t, artifacts, "testfile")
+}
