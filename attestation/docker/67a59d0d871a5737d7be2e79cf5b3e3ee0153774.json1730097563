@@ -1,0 +1,10 @@
+{
+  "buildx.build.ref": "strange_lalande/strange_lalande0/ltx16e4rnyu0xp0777ormarmz",
+  "containerimage.descriptor": {
+    "mediaType": "application/vnd.oci.image.index.v1+json",
+    "digest": "sha256:4bee039641ce300cb1d46a5d18e06125a70eb70c351ef616b6e49d78b7def55d",
+    "size": 1609
+  },
+  "containerimage.digest": "sha256:4bee039641ce300cb1d46a5d18e06125a70eb70c351ef616b6e49d78b7def55d",
+  "image.name": "ghcr.io/chaosinthecrd/mic-test:latest"
+}
