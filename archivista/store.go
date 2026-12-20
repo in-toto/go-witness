@@ -16,8 +16,8 @@ package archivista
 
 import (
 	"context"
+	"net/http"
 
-	archivistaapi "github.com/in-toto/archivista/pkg/api"
 	"github.com/in-toto/go-witness/dsse"
 )
 
@@ -26,8 +26,10 @@ func (c *Client) Store(ctx context.Context, env dsse.Envelope) (string, error) {
 		return "", err
 	}
 
-	resp, err := archivistaapi.Store(ctx, c.url, env, c.archivistaRequestOpts()...)
-	if err != nil {
+	resp := struct {
+		Gitoid string `json:"gitoid"`
+	}{}
+	if err := c.do(ctx, http.MethodPost, "upload", env, &resp); err != nil {
 		return "", err
 	}
 

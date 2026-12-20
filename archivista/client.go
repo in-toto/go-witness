@@ -15,10 +15,13 @@
 package archivista
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
-
-	"github.com/in-toto/archivista/pkg/api"
+	"net/url"
 )
 
 var (
@@ -57,14 +60,51 @@ func New(url string, opts ...Option) *Client {
 	return c
 }
 
-func (c *Client) archivistaRequestOpts() []api.RequestOption {
-	opts := make([]api.RequestOption, 0)
-	if c == nil || c.headers == nil {
-		return opts
+// do sends a JSON request to path on the Archivista server and decodes the
+// JSON response into out. A non-200 response is returned as an error carrying
+// the response body.
+func (c *Client) do(ctx context.Context, method string, path string, body any, out any) error {
+	reqURL, err := url.JoinPath(c.url, path)
+	if err != nil {
+		return err
 	}
 
-	opts = append(opts, api.WithHeaders(c.headers))
-	return opts
+	var reqBody io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+
+		reqBody = bytes.NewReader(b)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, reqURL, reqBody)
+	if err != nil {
+		return err
+	}
+
+	if c.headers != nil {
+		req.Header = c.headers.Clone()
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return errors.New(string(respBody))
+	}
+
+	return json.Unmarshal(respBody, out)
 }
 
 func (c *Client) validate() error {

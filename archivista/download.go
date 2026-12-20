@@ -16,8 +16,8 @@ package archivista
 
 import (
 	"context"
+	"net/http"
 
-	archivistaapi "github.com/in-toto/archivista/pkg/api"
 	"github.com/in-toto/go-witness/dsse"
 )
 
@@ -26,5 +26,7 @@ func (c *Client) Download(ctx context.Context, gitoid string) (dsse.Envelope, er
 		return dsse.Envelope{}, err
 	}
 
-	return archivistaapi.Download(ctx, c.url, gitoid, c.archivistaRequestOpts()...)
+	env := dsse.Envelope{}
+	err := c.do(ctx, http.MethodGet, "download/"+gitoid, nil, &env)
+	return env, err
 }
