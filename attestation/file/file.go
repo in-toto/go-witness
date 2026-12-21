@@ -89,7 +89,8 @@ func recordArtifacts(basePath, root string, baseArtifacts map[string]cryptoutil.
 				log.Debugf("(file) broken symlink detected: %v", path)
 				return nil
 			} else if err != nil {
-				if isSymlinkLoop(err) {
+				// EvalSymlinks returns a plain error with the same text on every platform when links loop
+				if strings.Contains(err.Error(), "too many links") {
 					log.Debugf("(file) skipping symlink %v: %v", path, err)
 					return nil
 				}
@@ -221,11 +222,4 @@ func shouldRecord(path string, artifact cryptoutil.DigestSet, baseArtifacts map[
 		return false
 	}
 	return true
-}
-
-// isSymlinkLoop reports whether err means a symlink could not be resolved because it is part of a
-// loop (for example a link that points at itself). filepath.EvalSymlinks returns a plain error for
-// this with the same text on every platform, so the message is the only portable check.
-func isSymlinkLoop(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "too many links")
 }
