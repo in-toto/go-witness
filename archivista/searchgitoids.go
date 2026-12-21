@@ -16,8 +16,8 @@ package archivista
 
 import (
 	"context"
-
-	archivistaapi "github.com/in-toto/archivista/pkg/api"
+	"fmt"
+	"net/http"
 )
 
 type searchGitoidResponse struct {
@@ -69,10 +69,25 @@ func (c *Client) SearchGitoids(ctx context.Context, vars SearchGitoidVariables) 
   }
 }`
 
-	response, err := archivistaapi.GraphQlQuery[searchGitoidResponse](ctx, c.url, query, vars, c.archivistaRequestOpts()...)
-	if err != nil {
+	req := struct {
+		Query     string                `json:"query"`
+		Variables SearchGitoidVariables `json:"variables"`
+	}{query, vars}
+	resp := struct {
+		Data   searchGitoidResponse `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}{}
+	if err := c.do(ctx, http.MethodPost, "query", req, &resp); err != nil {
 		return nil, err
 	}
+
+	if len(resp.Errors) > 0 {
+		return nil, fmt.Errorf("graph ql query failed: %v", resp.Errors)
+	}
+
+	response := resp.Data
 
 	gitoids := make([]string, 0, len(response.Dsses.Edges))
 	for _, edge := range response.Dsses.Edges {
