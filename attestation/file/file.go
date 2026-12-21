@@ -89,6 +89,11 @@ func recordArtifacts(basePath, root string, baseArtifacts map[string]cryptoutil.
 				log.Debugf("(file) broken symlink detected: %v", path)
 				return nil
 			} else if err != nil {
+				// EvalSymlinks returns a plain error with the same text on every platform when links loop
+				if strings.Contains(err.Error(), "too many links") {
+					log.Debugf("(file) skipping symlink %v: %v", path, err)
+					return nil
+				}
 				return err
 			}
 
