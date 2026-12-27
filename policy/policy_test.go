@@ -691,3 +691,517 @@ func TestCompareArtifactsRejectsZeroOverlap(t *testing.T) {
 	require.Error(t, compareArtifacts(downstreamMaterials, upstreamArtifacts),
 		"an artifactsFrom edge with no genuine artifact flow must not pass vacuously")
 }
+
+type recordedSearch struct {
+	stepName string
+	digests  []string
+}
+
+type subjectFilteringVerifiedSourcer struct {
+	verifiedCollections []source.CollectionVerificationResult
+	seenSearches        []recordedSearch
+}
+
+func (s *subjectFilteringVerifiedSourcer) Search(_ context.Context, collectionName string, subjectDigests, _ []string) ([]source.CollectionVerificationResult, error) {
+	copied := append([]string(nil), subjectDigests...)
+	s.seenSearches = append(s.seenSearches, recordedSearch{stepName: collectionName, digests: copied})
+	wanted := make(map[string]struct{}, len(subjectDigests))
+	for _, d := range subjectDigests {
+		wanted[d] = struct{}{}
+	}
+	var matches []source.CollectionVerificationResult
+	for _, coll := range s.verifiedCollections {
+		if coll.Collection.Name != collectionName {
+			continue
+		}
+		matched := false
+		for _, subj := range coll.Statement.Subject {
+			for _, digest := range subj.Digest {
+				if _, ok := wanted[digest]; ok {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if matched {
+			matches = append(matches, coll)
+		}
+	}
+	return matches, nil
+}
+
+func TestVerifyArtifactsFromWithoutBackRefs(t *testing.T) {
+	_, verifier, pubKeyBytes, err := createTestKey()
+	require.NoError(t, err)
+	keyID, err := verifier.KeyID()
+	require.NoError(t, err)
+
+	p := Policy{
+		Expires: metav1.Time{Time: time.Now().Add(1 * time.Hour)},
+		PublicKeys: map[string]PublicKey{
+			keyID: {
+				KeyID: keyID,
+				Key:   pubKeyBytes,
+			},
+		},
+		Steps: map[string]Step{
+			"step1": {
+				Name: "step1",
+				Functionaries: []Functionary{
+					{
+						Type:        "PublicKey",
+						PublicKeyID: keyID,
+					},
+				},
+				Attestations: []Attestation{
+					{Type: "dummy-prods"},
+				},
+			},
+			"step2": {
+				Name:          "step2",
+				ArtifactsFrom: []string{"step1"},
+				Functionaries: []Functionary{
+					{
+						Type:        "PublicKey",
+						PublicKeyID: keyID,
+					},
+				},
+				Attestations: []Attestation{
+					{Type: "dummy-mats"},
+					{Type: "dummy-prods"},
+				},
+			},
+		},
+	}
+
+	step1Sha := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	step2Sha := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	sha256Key := cryptoutil.DigestValue{Hash: crypto.SHA256}
+
+	step1Prods := map[string]attestation.Product{
+		"intermediate.txt": {Digest: cryptoutil.DigestSet{sha256Key: step1Sha}, MimeType: "text/plain"},
+	}
+	step2Mats := map[string]cryptoutil.DigestSet{
+		"intermediate.txt": {sha256Key: step1Sha},
+	}
+	step2Prods := map[string]attestation.Product{
+		"final.bin": {Digest: cryptoutil.DigestSet{sha256Key: step2Sha}, MimeType: "application/octet-stream"},
+	}
+
+	step1Collection := attestation.NewCollection("step1", []attestation.CompletedAttestor{
+		{
+			Attestor:  DummyProducer{step1Prods},
+			StartTime: time.Now().Add(-2 * time.Minute),
+			EndTime:   time.Now().Add(-1 * time.Minute),
+		},
+	})
+	step2Collection := attestation.NewCollection("step2", []attestation.CompletedAttestor{
+		{
+			Attestor:  DummyMaterialer{step2Mats},
+			StartTime: time.Now().Add(-1 * time.Minute),
+			EndTime:   time.Now(),
+		},
+		{
+			Attestor:  DummyProducer{step2Prods},
+			StartTime: time.Now().Add(-1 * time.Minute),
+			EndTime:   time.Now(),
+		},
+	})
+
+	step1JSON, err := json.Marshal(step1Collection)
+	require.NoError(t, err)
+	step2JSON, err := json.Marshal(step2Collection)
+	require.NoError(t, err)
+
+	stmt1, err := intoto.NewStatement(attestation.CollectionType, step1JSON, map[string]cryptoutil.DigestSet{
+		"intermediate.txt": {sha256Key: step1Sha},
+	})
+	require.NoError(t, err)
+	stmt2, err := intoto.NewStatement(attestation.CollectionType, step2JSON, map[string]cryptoutil.DigestSet{
+		"final.bin": {sha256Key: step2Sha},
+	})
+	require.NoError(t, err)
+
+	// Verify starting only from the final artifact digest when neither step produces BackRefs.
+	pass, results, err := p.Verify(
+		context.Background(),
+		WithSubjectDigests([]string{step2Sha}),
+		WithVerifiedSource(&subjectFilteringVerifiedSourcer{
+			verifiedCollections: []source.CollectionVerificationResult{
+				{
+					Verifiers: []cryptoutil.Verifier{verifier},
+					CollectionEnvelope: source.CollectionEnvelope{
+						Statement:  stmt1,
+						Collection: step1Collection,
+						Reference:  "step1-ref",
+					},
+				},
+				{
+					Verifiers: []cryptoutil.Verifier{verifier},
+					CollectionEnvelope: source.CollectionEnvelope{
+						Statement:  stmt2,
+						Collection: step2Collection,
+						Reference:  "step2-ref",
+					},
+				},
+			},
+		}),
+	)
+	require.NoError(t, err)
+	require.True(t, pass, "expected artifactsFrom chain without backrefs to pass, got results: %+v", results)
+	require.Len(t, results["step1"].Passed, 1)
+	require.Len(t, results["step2"].Passed, 1)
+}
+
+func TestVerifyArtifactsFromThreeStepChainAndDeduplication(t *testing.T) {
+	_, verifier, pubKeyBytes, err := createTestKey()
+	require.NoError(t, err)
+	keyID, err := verifier.KeyID()
+	require.NoError(t, err)
+
+	makeStep := func(name string, artifactsFrom []string, attTypes ...string) Step {
+		atts := make([]Attestation, 0, len(attTypes))
+		for _, typ := range attTypes {
+			atts = append(atts, Attestation{Type: typ})
+		}
+		return Step{
+			Name:          name,
+			ArtifactsFrom: artifactsFrom,
+			Functionaries: []Functionary{{Type: "PublicKey", PublicKeyID: keyID}},
+			Attestations:  atts,
+		}
+	}
+
+	p := Policy{
+		Expires:    metav1.Time{Time: time.Now().Add(1 * time.Hour)},
+		PublicKeys: map[string]PublicKey{keyID: {KeyID: keyID, Key: pubKeyBytes}},
+		Steps: map[string]Step{
+			"step1": makeStep("step1", nil, "dummy-mats", "dummy-prods"),
+			"step2": makeStep("step2", []string{"step1"}, "dummy-mats", "dummy-prods"),
+			"step3": makeStep("step3", []string{"step2"}, "dummy-mats", "dummy-prods"),
+		},
+	}
+
+	sha256Key := cryptoutil.DigestValue{Hash: crypto.SHA256}
+	rawInputSha := "0000000000000000000000000000000000000000000000000000000000000000"
+	step1Sha := "1111111111111111111111111111111111111111111111111111111111111111"
+	step2Sha := "2222222222222222222222222222222222222222222222222222222222222222"
+	step3Sha := "3333333333333333333333333333333333333333333333333333333333333333"
+
+	makeResult := func(stepName, matPath, matSha, prodPath, prodSha string) source.CollectionVerificationResult {
+		coll := attestation.NewCollection(stepName, []attestation.CompletedAttestor{
+			{
+				Attestor:  DummyMaterialer{map[string]cryptoutil.DigestSet{matPath: {sha256Key: matSha}}},
+				StartTime: time.Now().Add(-1 * time.Minute),
+				EndTime:   time.Now(),
+			},
+			{
+				Attestor:  DummyProducer{map[string]attestation.Product{prodPath: {Digest: cryptoutil.DigestSet{sha256Key: prodSha}, MimeType: "text/plain"}}},
+				StartTime: time.Now().Add(-1 * time.Minute),
+				EndTime:   time.Now(),
+			},
+		})
+		raw, err := json.Marshal(coll)
+		require.NoError(t, err)
+		stmt, err := intoto.NewStatement(attestation.CollectionType, raw, map[string]cryptoutil.DigestSet{
+			prodPath: {sha256Key: prodSha},
+		})
+		require.NoError(t, err)
+		return source.CollectionVerificationResult{
+			Verifiers: []cryptoutil.Verifier{verifier},
+			CollectionEnvelope: source.CollectionEnvelope{
+				Statement:  stmt,
+				Collection: coll,
+				Reference:  stepName + "-ref",
+			},
+		}
+	}
+
+	sourcer := &subjectFilteringVerifiedSourcer{
+		verifiedCollections: []source.CollectionVerificationResult{
+			makeResult("step1", "raw.txt", rawInputSha, "art1.txt", step1Sha),
+			makeResult("step2", "art1.txt", step1Sha, "art2.txt", step2Sha),
+			makeResult("step3", "art2.txt", step2Sha, "art3.txt", step3Sha),
+		},
+	}
+
+	callerDigests := make([]string, 1, 4)
+	callerDigests[0] = step3Sha
+
+	pass, results, err := p.Verify(
+		context.Background(),
+		WithSubjectDigests(callerDigests),
+		WithVerifiedSource(sourcer),
+	)
+	require.NoError(t, err)
+	require.True(t, pass, "expected 3-step artifactsFrom chain without backrefs to pass, got: %+v", results)
+	require.Len(t, results["step1"].Passed, 1)
+	require.Len(t, results["step2"].Passed, 1)
+	require.Len(t, results["step3"].Passed, 1)
+
+	// Caller's slice must remain untouched.
+	require.Equal(t, []string{step3Sha}, callerDigests)
+
+	// No search call should contain duplicate or empty subject digests, step1's raw input material,
+	// or step3's materials leaked into unrelated steps (step1 should not receive step2Sha).
+	for _, search := range sourcer.seenSearches {
+		seen := make(map[string]struct{}, len(search.digests))
+		for _, d := range search.digests {
+			require.NotEmpty(t, d, "empty subject digest passed to Search")
+			require.NotContains(t, seen, d, "duplicate subject digest passed to Search")
+			seen[d] = struct{}{}
+			require.NotEqual(t, rawInputSha, d, "step without ArtifactsFrom should not expand subjectDigests with its materials")
+			if search.stepName == "step1" {
+				require.NotEqual(t, step2Sha, d, "step3 materials should only target step2, not step1")
+			}
+		}
+	}
+}
+
+func TestVerifyArtifactsFromWithoutBackRefsRejectsMismatch(t *testing.T) {
+	_, verifier, pubKeyBytes, err := createTestKey()
+	require.NoError(t, err)
+	keyID, err := verifier.KeyID()
+	require.NoError(t, err)
+
+	p := Policy{
+		Expires:    metav1.Time{Time: time.Now().Add(1 * time.Hour)},
+		PublicKeys: map[string]PublicKey{keyID: {KeyID: keyID, Key: pubKeyBytes}},
+		Steps: map[string]Step{
+			"step1": {
+				Name:          "step1",
+				Functionaries: []Functionary{{Type: "PublicKey", PublicKeyID: keyID}},
+				Attestations:  []Attestation{{Type: "dummy-prods"}},
+			},
+			"step2": {
+				Name:          "step2",
+				ArtifactsFrom: []string{"step1"},
+				Functionaries: []Functionary{{Type: "PublicKey", PublicKeyID: keyID}},
+				Attestations:  []Attestation{{Type: "dummy-mats"}, {Type: "dummy-prods"}},
+			},
+		},
+	}
+
+	sha256Key := cryptoutil.DigestValue{Hash: crypto.SHA256}
+	step1Sha := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	tamperedSha := "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	step2Sha := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+	step1Coll := attestation.NewCollection("step1", []attestation.CompletedAttestor{
+		{
+			Attestor:  DummyProducer{map[string]attestation.Product{"intermediate.txt": {Digest: cryptoutil.DigestSet{sha256Key: step1Sha}, MimeType: "text/plain"}}},
+			StartTime: time.Now().Add(-2 * time.Minute),
+			EndTime:   time.Now().Add(-1 * time.Minute),
+		},
+	})
+	step2Coll := attestation.NewCollection("step2", []attestation.CompletedAttestor{
+		{
+			Attestor:  DummyMaterialer{map[string]cryptoutil.DigestSet{"intermediate.txt": {sha256Key: tamperedSha}}},
+			StartTime: time.Now().Add(-1 * time.Minute),
+			EndTime:   time.Now(),
+		},
+		{
+			Attestor:  DummyProducer{map[string]attestation.Product{"final.bin": {Digest: cryptoutil.DigestSet{sha256Key: step2Sha}, MimeType: "application/octet-stream"}}},
+			StartTime: time.Now().Add(-1 * time.Minute),
+			EndTime:   time.Now(),
+		},
+	})
+
+	step1JSON, err := json.Marshal(step1Coll)
+	require.NoError(t, err)
+	step2JSON, err := json.Marshal(step2Coll)
+	require.NoError(t, err)
+	stmt1, err := intoto.NewStatement(attestation.CollectionType, step1JSON, map[string]cryptoutil.DigestSet{"intermediate.txt": {sha256Key: step1Sha}})
+	require.NoError(t, err)
+	stmt2, err := intoto.NewStatement(attestation.CollectionType, step2JSON, map[string]cryptoutil.DigestSet{"final.bin": {sha256Key: step2Sha}})
+	require.NoError(t, err)
+
+	pass, _, err := p.Verify(
+		context.Background(),
+		WithSubjectDigests([]string{step2Sha}),
+		WithVerifiedSource(&subjectFilteringVerifiedSourcer{
+			verifiedCollections: []source.CollectionVerificationResult{
+				{
+					Verifiers: []cryptoutil.Verifier{verifier},
+					CollectionEnvelope: source.CollectionEnvelope{
+						Statement:  stmt1,
+						Collection: step1Coll,
+						Reference:  "step1-ref",
+					},
+				},
+				{
+					Verifiers: []cryptoutil.Verifier{verifier},
+					CollectionEnvelope: source.CollectionEnvelope{
+						Statement:  stmt2,
+						Collection: step2Coll,
+						Reference:  "step2-ref",
+					},
+				},
+			},
+		}),
+	)
+	require.NoError(t, err)
+	require.False(t, pass, "mismatched material digest must still fail verification")
+}
+
+func TestVerifyRejectsAllEmptySubjectDigestsAndDeduplicatesInitial(t *testing.T) {
+	_, verifier, pubKeyBytes, err := createTestKey()
+	require.NoError(t, err)
+	keyID, err := verifier.KeyID()
+	require.NoError(t, err)
+
+	p := Policy{
+		Expires:    metav1.Time{Time: time.Now().Add(1 * time.Hour)},
+		PublicKeys: map[string]PublicKey{keyID: {KeyID: keyID, Key: pubKeyBytes}},
+		Steps: map[string]Step{
+			"step1": {
+				Name:          "step1",
+				Functionaries: []Functionary{{Type: "PublicKey", PublicKeyID: keyID}},
+				Attestations:  []Attestation{{Type: "dummy-prods"}},
+			},
+		},
+	}
+
+	pass, _, err := p.Verify(
+		context.Background(),
+		WithSubjectDigests([]string{"", ""}),
+		WithVerifiedSource(&subjectFilteringVerifiedSourcer{}),
+	)
+	require.Error(t, err)
+	require.False(t, pass)
+
+	sha256Key := cryptoutil.DigestValue{Hash: crypto.SHA256}
+	step1Sha := "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	coll := attestation.NewCollection("step1", []attestation.CompletedAttestor{
+		{
+			Attestor:  DummyProducer{map[string]attestation.Product{"out.bin": {Digest: cryptoutil.DigestSet{sha256Key: step1Sha}, MimeType: "application/octet-stream"}}},
+			StartTime: time.Now().Add(-1 * time.Minute),
+			EndTime:   time.Now(),
+		},
+	})
+	raw, err := json.Marshal(coll)
+	require.NoError(t, err)
+	stmt, err := intoto.NewStatement(attestation.CollectionType, raw, map[string]cryptoutil.DigestSet{"out.bin": {sha256Key: step1Sha}})
+	require.NoError(t, err)
+
+	sourcer := &subjectFilteringVerifiedSourcer{
+		verifiedCollections: []source.CollectionVerificationResult{
+			{
+				Verifiers: []cryptoutil.Verifier{verifier},
+				CollectionEnvelope: source.CollectionEnvelope{
+					Statement:  stmt,
+					Collection: coll,
+					Reference:  "step1-ref",
+				},
+			},
+		},
+	}
+
+	pass, _, err = p.Verify(
+		context.Background(),
+		WithSubjectDigests([]string{"", step1Sha, step1Sha, ""}),
+		WithVerifiedSource(sourcer),
+	)
+	require.NoError(t, err)
+	require.True(t, pass)
+	require.NotEmpty(t, sourcer.seenSearches)
+	for _, search := range sourcer.seenSearches {
+		require.Equal(t, []string{step1Sha}, search.digests)
+	}
+}
+
+func TestVerifyArtifactsFromMultipleParentsWithoutBackRefs(t *testing.T) {
+	_, verifier, pubKeyBytes, err := createTestKey()
+	require.NoError(t, err)
+	keyID, err := verifier.KeyID()
+	require.NoError(t, err)
+
+	p := Policy{
+		Expires:    metav1.Time{Time: time.Now().Add(1 * time.Hour)},
+		PublicKeys: map[string]PublicKey{keyID: {KeyID: keyID, Key: pubKeyBytes}},
+		Steps: map[string]Step{
+			"build-a": {
+				Name:          "build-a",
+				Functionaries: []Functionary{{Type: "PublicKey", PublicKeyID: keyID}},
+				Attestations:  []Attestation{{Type: "dummy-prods"}},
+			},
+			"build-b": {
+				Name:          "build-b",
+				Functionaries: []Functionary{{Type: "PublicKey", PublicKeyID: keyID}},
+				Attestations:  []Attestation{{Type: "dummy-prods"}},
+			},
+			"package": {
+				Name:          "package",
+				ArtifactsFrom: []string{"build-a", "build-b"},
+				Functionaries: []Functionary{{Type: "PublicKey", PublicKeyID: keyID}},
+				Attestations:  []Attestation{{Type: "dummy-mats"}, {Type: "dummy-prods"}},
+			},
+		},
+	}
+
+	sha256Key := cryptoutil.DigestValue{Hash: crypto.SHA256}
+	shaA := "111111111111111111111111111111111111111111111111111111111111111a"
+	shaB := "222222222222222222222222222222222222222222222222222222222222222b"
+	shaPkg := "333333333333333333333333333333333333333333333333333333333333333c"
+
+	makeProdResult := func(stepName, path, sha string) source.CollectionVerificationResult {
+		coll := attestation.NewCollection(stepName, []attestation.CompletedAttestor{
+			{
+				Attestor:  DummyProducer{map[string]attestation.Product{path: {Digest: cryptoutil.DigestSet{sha256Key: sha}, MimeType: "application/octet-stream"}}},
+				StartTime: time.Now().Add(-2 * time.Minute),
+				EndTime:   time.Now().Add(-1 * time.Minute),
+			},
+		})
+		raw, err := json.Marshal(coll)
+		require.NoError(t, err)
+		stmt, err := intoto.NewStatement(attestation.CollectionType, raw, map[string]cryptoutil.DigestSet{path: {sha256Key: sha}})
+		require.NoError(t, err)
+		return source.CollectionVerificationResult{
+			Verifiers:          []cryptoutil.Verifier{verifier},
+			CollectionEnvelope: source.CollectionEnvelope{Statement: stmt, Collection: coll, Reference: stepName + "-ref"},
+		}
+	}
+
+	pkgColl := attestation.NewCollection("package", []attestation.CompletedAttestor{
+		{
+			Attestor: DummyMaterialer{map[string]cryptoutil.DigestSet{
+				"a.bin": {sha256Key: shaA},
+				"b.bin": {sha256Key: shaB},
+			}},
+			StartTime: time.Now().Add(-1 * time.Minute),
+			EndTime:   time.Now(),
+		},
+		{
+			Attestor:  DummyProducer{map[string]attestation.Product{"bundle.tar": {Digest: cryptoutil.DigestSet{sha256Key: shaPkg}, MimeType: "application/x-tar"}}},
+			StartTime: time.Now().Add(-1 * time.Minute),
+			EndTime:   time.Now(),
+		},
+	})
+	pkgRaw, err := json.Marshal(pkgColl)
+	require.NoError(t, err)
+	pkgStmt, err := intoto.NewStatement(attestation.CollectionType, pkgRaw, map[string]cryptoutil.DigestSet{"bundle.tar": {sha256Key: shaPkg}})
+	require.NoError(t, err)
+
+	pass, results, err := p.Verify(
+		context.Background(),
+		WithSubjectDigests([]string{shaPkg}),
+		WithVerifiedSource(&subjectFilteringVerifiedSourcer{
+			verifiedCollections: []source.CollectionVerificationResult{
+				makeProdResult("build-a", "a.bin", shaA),
+				makeProdResult("build-b", "b.bin", shaB),
+				{
+					Verifiers:          []cryptoutil.Verifier{verifier},
+					CollectionEnvelope: source.CollectionEnvelope{Statement: pkgStmt, Collection: pkgColl, Reference: "package-ref"},
+				},
+			},
+		}),
+	)
+	require.NoError(t, err)
+	require.True(t, pass, "expected fan-in artifactsFrom policy without backrefs to pass, got: %+v", results)
+	require.Len(t, results["build-a"].Passed, 1)
+	require.Len(t, results["build-b"].Passed, 1)
+	require.Len(t, results["package"].Passed, 1)
+}
