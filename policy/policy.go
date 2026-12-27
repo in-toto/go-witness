@@ -195,7 +195,14 @@ func checkVerifyOpts(vo *verifyOptions) error {
 		}
 	}
 
-	if len(vo.subjectDigests) == 0 {
+	hasSubjectDigest := false
+	for _, digest := range vo.subjectDigests {
+		if digest != "" {
+			hasSubjectDigest = true
+			break
+		}
+	}
+	if !hasSubjectDigest {
 		return ErrInvalidOption{
 			Option: "subject digests",
 			Reason: "at least one subject digest is required",
@@ -241,11 +248,61 @@ func (p Policy) Verify(ctx context.Context, opts ...VerifyOption) (bool, map[str
 		}
 	}
 
+	seenGlobalDigests := make(map[string]struct{}, len(vo.subjectDigests))
+	globalDigests := make([]string, 0, len(vo.subjectDigests))
+	appendGlobalDigest := func(digest string) {
+		if digest == "" {
+			return
+		}
+		if _, ok := seenGlobalDigests[digest]; !ok {
+			seenGlobalDigests[digest] = struct{}{}
+			globalDigests = append(globalDigests, digest)
+		}
+	}
+	for _, digest := range vo.subjectDigests {
+		appendGlobalDigest(digest)
+	}
+
+	stepDigests := make(map[string][]string)
+	seenStepDigests := make(map[string]map[string]struct{})
+	appendStepDigest := func(targetStep, digest string) {
+		if digest == "" {
+			return
+		}
+		if _, ok := seenGlobalDigests[digest]; ok {
+			return
+		}
+		seen, ok := seenStepDigests[targetStep]
+		if !ok {
+			seen = make(map[string]struct{})
+			seenStepDigests[targetStep] = seen
+		}
+		if _, exists := seen[digest]; !exists {
+			seen[digest] = struct{}{}
+			stepDigests[targetStep] = append(stepDigests[targetStep], digest)
+		}
+	}
+
+	searchDigestsForStep := func(stepName string) []string {
+		extra := stepDigests[stepName]
+		if len(extra) == 0 {
+			return append([]string(nil), globalDigests...)
+		}
+		combined := make([]string, 0, len(globalDigests)+len(extra))
+		combined = append(combined, globalDigests...)
+		for _, digest := range extra {
+			if _, ok := seenGlobalDigests[digest]; !ok {
+				combined = append(combined, digest)
+			}
+		}
+		return combined
+	}
+
 	resultsByStep := make(map[string]StepResult)
 	for depth := 0; depth < vo.searchDepth; depth++ {
 		for stepName, step := range p.Steps {
 			// Use search to get all the attestations that match the supplied step name and subjects
-			collections, err := vo.verifiedSource.Search(ctx, stepName, vo.subjectDigests, attestationsByStep[stepName])
+			collections, err := vo.verifiedSource.Search(ctx, stepName, searchDigestsForStep(stepName), attestationsByStep[stepName])
 			if err != nil {
 				return false, nil, err
 			}
@@ -272,7 +329,16 @@ func (p Policy) Verify(ctx context.Context, opts ...VerifyOption) (bool, map[str
 			for _, coll := range stepResult.Passed {
 				for _, digestSet := range coll.Collection.BackRefs() {
 					for _, digest := range digestSet {
-						vo.subjectDigests = append(vo.subjectDigests, digest)
+						appendGlobalDigest(digest)
+					}
+				}
+				if len(step.ArtifactsFrom) > 0 {
+					for _, digestSet := range coll.Collection.Materials() {
+						for _, digest := range digestSet {
+							for _, parentStep := range step.ArtifactsFrom {
+								appendStepDigest(parentStep, digest)
+							}
+						}
 					}
 				}
 			}
