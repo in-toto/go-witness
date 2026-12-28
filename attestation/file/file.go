@@ -50,8 +50,9 @@ func recordArtifacts(basePath, root string, baseArtifacts map[string]cryptoutil.
 
 		if info.IsDir() {
 			dirHashMatch := false
+			normalizedRelPath := normalizeRelPath(relPath, os.PathSeparator)
 			for _, globItem := range dirHashGlob {
-				if !dirHashMatch && globItem.Match(relPath) {
+				if !dirHashMatch && globItem.Match(normalizedRelPath) {
 					dirHashMatch = true
 				}
 			}
@@ -75,7 +76,7 @@ func recordArtifacts(basePath, root string, baseArtifacts map[string]cryptoutil.
 					return err
 				}
 
-				artifacts[relPath+string(os.PathSeparator)] = dir
+				artifacts[formatDirArtifactKey(relPath, os.PathSeparator)] = dir
 				return filepath.SkipDir
 			}
 
@@ -222,4 +223,15 @@ func shouldRecord(path string, artifact cryptoutil.DigestSet, baseArtifacts map[
 		return false
 	}
 	return true
+}
+
+func normalizeRelPath(relPath string, sep rune) string {
+	if sep == '/' {
+		return relPath
+	}
+	return strings.ReplaceAll(relPath, string(sep), "/")
+}
+
+func formatDirArtifactKey(relPath string, sep rune) string {
+	return normalizeRelPath(relPath, sep) + "/"
 }
