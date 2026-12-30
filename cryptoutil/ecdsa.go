@@ -17,6 +17,7 @@ package cryptoutil
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"io"
 )
@@ -56,10 +57,29 @@ func (s *ECDSASigner) Verifier() (Verifier, error) {
 type ECDSAVerifier struct {
 	pub  *ecdsa.PublicKey
 	hash crypto.Hash
+
+	// curveHash, if set, is accepted in addition to hash.
+	curveHash crypto.Hash
 }
 
 func NewECDSAVerifier(pub *ecdsa.PublicKey, hash crypto.Hash) *ECDSAVerifier {
-	return &ECDSAVerifier{pub, hash}
+	return &ECDSAVerifier{pub: pub, hash: hash}
+}
+
+// newDefaultECDSAVerifier returns the verifier used when the caller did not
+// choose a hash. Our own signer defaults to SHA-256 with every curve, but AWS,
+// GCP and Azure KMS sign with the hash that matches the curve, so accept both.
+func newDefaultECDSAVerifier(pub *ecdsa.PublicKey) *ECDSAVerifier {
+	v := NewECDSAVerifier(pub, crypto.SHA256)
+
+	switch pub.Curve {
+	case elliptic.P384():
+		v.curveHash = crypto.SHA384
+	case elliptic.P521():
+		v.curveHash = crypto.SHA512
+	}
+
+	return v
 }
 
 func (v *ECDSAVerifier) KeyID() (string, error) {
@@ -67,17 +87,27 @@ func (v *ECDSAVerifier) KeyID() (string, error) {
 }
 
 func (v *ECDSAVerifier) Verify(data io.Reader, sig []byte) error {
-	digest, err := Digest(data, v.hash)
+	msg, err := io.ReadAll(data)
 	if err != nil {
 		return err
 	}
 
-	verified := ecdsa.VerifyASN1(v.pub, digest, sig)
-	if !verified {
-		return ErrVerifyFailed{}
+	for _, hash := range []crypto.Hash{v.hash, v.curveHash} {
+		if hash == 0 {
+			continue
+		}
+
+		digest, err := DigestBytes(msg, hash)
+		if err != nil {
+			return err
+		}
+
+		if ecdsa.VerifyASN1(v.pub, digest, sig) {
+			return nil
+		}
 	}
 
-	return nil
+	return ErrVerifyFailed{}
 }
 
 func (v *ECDSAVerifier) Bytes() ([]byte, error) {

@@ -38,6 +38,7 @@ type verifierOptions struct {
 	roots         []*x509.Certificate
 	intermediates []*x509.Certificate
 	hash          crypto.Hash
+	hashSet       bool
 	trustedTime   time.Time
 }
 
@@ -56,6 +57,7 @@ func VerifyWithIntermediates(intermediates []*x509.Certificate) VerifierOption {
 func VerifyWithHash(h crypto.Hash) VerifierOption {
 	return func(vo *verifierOptions) {
 		vo.hash = h
+		vo.hashSet = true
 	}
 }
 
@@ -78,6 +80,9 @@ func NewVerifier(pub interface{}, opts ...VerifierOption) (Verifier, error) {
 	case *rsa.PublicKey:
 		return NewRSAVerifier(key, options.hash), nil
 	case *ecdsa.PublicKey:
+		if !options.hashSet {
+			return newDefaultECDSAVerifier(key), nil
+		}
 		return NewECDSAVerifier(key, options.hash), nil
 	case ed25519.PublicKey:
 		return NewED25519Verifier(key), nil
